@@ -76,6 +76,35 @@ function singleSubstitutionFormat1(glyphIndex, subtable) {
 }
 
 /**
+ * Reverse chaining contextual single substitution (GSUB lookup type 8, format 1): a glyph in the
+ * coverage is replaced by its substitute when the glyphs before it match the backtrack coverages
+ * and the glyphs after it the lookahead coverages. The lookup runs from the end of the run to its
+ * start, so a lookahead sees the glyphs the same lookup already substituted after it. Evaluated
+ * here for one position: the subtable applied from the end of the context back to that position,
+ * whatever order the caller visits positions in.
+ * @param {ContextParams} contextParams context params (the run and the current index)
+ * @param {GsubSubtable} subtable reverse chaining subtable
+ * @returns {number | null} the substitute glyph index, or null
+ */
+function reverseChainingSubstitutionFormat1(contextParams, subtable) {
+    const glyphs = contextParams.context.map((g) => (Array.isArray(g) ? g[0] : g));
+    const at = contextParams.index;
+    const covers = (glyph, coverage) => lookupCoverage(glyph, /** @type {Record<string, unknown>} */ (coverage)) !== -1;
+    const backtrack = /** @type {unknown[]} */ (subtable.backtrackCoverage) ?? [];
+    const lookahead = /** @type {unknown[]} */ (subtable.lookaheadCoverage) ?? [];
+    const substitutes = /** @type {number[]} */ (subtable.substitutes);
+    for (let j = glyphs.length - 1; j >= at; j--) {
+        const index = lookupCoverage(glyphs[j], /** @type {Record<string, unknown>} */ (subtable.coverage));
+        if (index === -1) continue;
+        if (!backtrack.every((coverage, k) => j - 1 - k >= 0 && covers(glyphs[j - 1 - k], coverage))) continue;
+        if (!lookahead.every((coverage, k) => j + 1 + k < glyphs.length && covers(glyphs[j + 1 + k], coverage))) continue;
+        glyphs[j] = substitutes[index];
+    }
+    const original = contextParams.context[at];
+    return glyphs[at] !== (Array.isArray(original) ? original[0] : original) ? glyphs[at] : null;
+}
+
+/**
  * Handle a single substitution - format 2
  * @param {number} glyphIndex glyph index to lookup
  * @param {GsubSubtable} subtable substitution subtable
@@ -582,6 +611,10 @@ FeatureQuery.prototype.getLookupMethod = function(lookupTable, subtable) {
             return contextParams => contextSubstitutionFormat3.apply(
                 this, [contextParams, subtable]
             );
+        case '81':
+            return contextParams => reverseChainingSubstitutionFormat1.apply(
+                this, [contextParams, subtable]
+            );
         default:
             throw new Error(
                 `substitutionType : ${substitutionType} ` +
@@ -673,6 +706,15 @@ FeatureQuery.prototype.lookupFeature = function (query) {
                 case '12':
                     substitution = lookup(contextParams.current);
                     if (substitution) {
+                        substitutions.splice(currentIndex, 1, new SubstitutionAction({
+                            id: 12, tag: query.tag, substitution
+                        }));
+                    }
+                    break;
+                case '81':
+                    // Reverse chaining: a single substitution at this position (applied as type 1).
+                    substitution = lookup(contextParams);
+                    if (substitution !== null && substitution !== undefined) {
                         substitutions.splice(currentIndex, 1, new SubstitutionAction({
                             id: 12, tag: query.tag, substitution
                         }));

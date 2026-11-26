@@ -173,6 +173,24 @@ describe('featureQuery.mjs', function() {
             const substitutions = lookup(contextParams);
             assert.deepEqual(substitutions, [54, 54]);
         });
+        it('should find a substitute - reverse chaining single substitution format 1 (81), applied from the end', function () {
+            // 5 and 6 are replaced (by 9 and 10) when the glyph after them is 10 or 8. In [5, 6, 8]
+            // the 6 is replaced first (8 follows it); then the 5 sees the 10 after it and is
+            // replaced too: run in reverse, the lookahead sees what the lookup substituted.
+            const lookupTable = { lookupType: 8, subtables: [] };
+            const subtable = {
+                substFormat: 1,
+                coverage: { format: 1, glyphs: [5, 6] },
+                backtrackCoverage: [],
+                lookaheadCoverage: [{ format: 1, glyphs: [10, 8] }],
+                substitutes: [9, 10],
+            };
+            const lookup = query.sub5.getLookupMethod(lookupTable, subtable);
+            assert.equal(lookup(new ContextParams([5, 6, 8], 1)), 10);
+            assert.equal(lookup(new ContextParams([5, 6, 8], 0)), 9);
+            assert.equal(lookup(new ContextParams([5, 6, 7], 0)), null, 'nothing follows that matches');
+            assert.equal(lookup(new ContextParams([5, 6, 8], 2)), null, 'a glyph outside the coverage');
+        });
         it('should decompose a glyph - multiple substitution format 1 (21)', function () {
             const feature = query.arabic.getFeature({tag: 'ccmp', script: 'arab'});
             const featureLookups = query.arabic.getFeatureLookups(feature);
