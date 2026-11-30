@@ -39,6 +39,22 @@ describe('item-variation-store.mjs', function() {
         assert.throws(() => map(0, 9), /not in the item variation store/);
     });
 
+    it('keeps the items of a subtable without regions: all-zero rows that indexes reference', function() {
+        const store = {
+            format: 1,
+            variationRegions: [region(1)],
+            itemVariationSubtables: [
+                { regionIndexes: [], deltaSets: [[]] },
+                { regionIndexes: [0], deltaSets: [[5], [-7]] },
+            ],
+        };
+        const parsed = roundtrip(store);
+        assert.equal(parsed.itemVariationSubtables.reduce((n, subtable) => n + subtable.deltaSets.length, 0), 3, 'the region-less item survives a write and a parse');
+        const { store: optimized, map } = optimizeItemVariationStore(parsed);
+        const zero = map(0, 0);
+        assert.deepEqual(rowsOf(optimized).find(entry => entry.outer === zero.outer && entry.inner === zero.inner).row, [0]);
+    });
+
     it('encodes each column at the width it needs, wide columns first, and parses back', function() {
         const store = {
             format: 1,

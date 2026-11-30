@@ -1012,7 +1012,11 @@ Parser.prototype.parseItemVariationSubtable = function() {
     
     const subtable = {
         regionIndexes,
-        deltaSets: itemCount && regionIndexCount ? this.parseDeltaSets(itemCount, wordDeltaCount, regionIndexCount) : []
+        // A subtable without regions still holds its items (all-zero rows that variation
+        // indexes may reference); each is an empty delta set.
+        deltaSets: !itemCount ? [] : regionIndexCount
+            ? this.parseDeltaSets(itemCount, wordDeltaCount, regionIndexCount)
+            : Array.from({length: itemCount}, () => [])
     };
 
     return subtable;
