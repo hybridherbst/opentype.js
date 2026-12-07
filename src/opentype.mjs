@@ -41,6 +41,9 @@ import os2 from './tables/os2.mjs';
 import post from './tables/post.mjs';
 import meta from './tables/meta.mjs';
 import gasp from './tables/gasp.mjs';
+import base from './tables/base.mjs';
+import vhea from './tables/vhea.mjs';
+import vmtx from './tables/vmtx.mjs';
 import svg from './tables/svg.mjs';
 import { PaletteManager } from './palettes.mjs';
 import { parseColor, formatColor } from './tables/cpal.mjs';
@@ -390,6 +393,7 @@ function parseBuffer(buffer, opt={}) {
     let gposTableEntry;
     let gsubTableEntry;
     let hmtxTableEntry;
+    let vmtxTableEntry;
     let hvarTableEntry;
     let mvarTableEntry;
     let kernTableEntry;
@@ -520,6 +524,17 @@ function parseBuffer(buffer, opt={}) {
             case 'meta':
                 metaTableEntry = tableEntry;
                 break;
+            case 'BASE':
+                table = uncompressTable(data, tableEntry);
+                font.tables.base = base.parse(table.data, table.offset);
+                break;
+            case 'vhea':
+                table = uncompressTable(data, tableEntry);
+                font.tables.vhea = vhea.parse(table.data, table.offset);
+                break;
+            case 'vmtx':
+                vmtxTableEntry = tableEntry;
+                break;
             case 'gasp':
                 table = uncompressTable(data, tableEntry);
                 font.tables.gasp = gasp.parse(table.data, table.offset);
@@ -557,6 +572,11 @@ function parseBuffer(buffer, opt={}) {
     const hmtxTable = uncompressTable(data, hmtxTableEntry);
     hmtx.parse(font, hmtxTable.data, hmtxTable.offset, font.numberOfHMetrics, font.numGlyphs, font.glyphs, opt);
     addGlyphNames(font, opt);
+
+    if (vmtxTableEntry && font.tables.vhea) {
+        const vmtxTable = uncompressTable(data, vmtxTableEntry);
+        font.tables.vmtx = vmtx.parse(vmtxTable.data, vmtxTable.offset, /** @type {{numOfLongVerMetrics: number}} */ (font.tables.vhea).numOfLongVerMetrics, font.numGlyphs);
+    }
 
     if (kernTableEntry) {
         const kernTable = uncompressTable(data, kernTableEntry);

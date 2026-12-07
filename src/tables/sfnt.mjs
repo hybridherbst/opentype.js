@@ -34,6 +34,9 @@ import gvar from './gvar.mjs';
 import hvar from './hvar.mjs';
 import mvar from './mvar.mjs';
 import gasp from './gasp.mjs';
+import base from './base.mjs';
+import vhea from './vhea.mjs';
+import vmtx from './vmtx.mjs';
 import kern from './kern.mjs';
 import svg from './svg.mjs';
 import glyf, { pathToPoints } from './glyf.mjs';
@@ -689,7 +692,44 @@ function fontToSfntTable(font, options = {}) {
         mvar,
         gasp,
         svg,
+        base,
     };
+
+    // vhea + vmtx: vmtx.metrics is padded/truncated to the glyph count; vhea's
+    // numOfLongVerMetrics, advanceHeightMax, min side bearings and yMaxExtent are computed
+    // from the metrics and glyph bounds. Other vhea fields come from font.tables.vhea.
+    if (font.tables.vhea && font.tables.vmtx) {
+        const numGlyphs = font.glyphs.length;
+        const built = vmtx.make(font.tables.vmtx, numGlyphs);
+        let advanceHeightMax = 0, minTsb = Infinity, minBsb = Infinity, yMaxExtent = -Infinity;
+        for (let i = 0; i < numGlyphs; i += 1) {
+            const m = built.metrics[i];
+            advanceHeightMax = Math.max(advanceHeightMax, m.advanceHeight);
+            const gm = font.glyphs.get(i).getMetrics();
+            if (!Number.isFinite(gm.yMin) || !Number.isFinite(gm.yMax)) continue;
+            const extent = gm.yMax - gm.yMin;
+            minTsb = Math.min(minTsb, m.topSideBearing);
+            minBsb = Math.min(minBsb, m.advanceHeight - m.topSideBearing - extent);
+            yMaxExtent = Math.max(yMaxExtent, m.topSideBearing + extent);
+        }
+        const v = font.tables.vhea;
+        const half = Math.ceil(font.unitsPerEm / 2);
+        tables.push(built.table, vhea.make({
+            version: v.version !== undefined ? v.version : 0x00011000,
+            ascender: v.ascender !== undefined ? v.ascender : half,
+            descender: v.descender !== undefined ? v.descender : -half,
+            lineGap: v.lineGap || 0,
+            advanceHeightMax,
+            minTopSideBearing: Number.isFinite(minTsb) ? Math.round(minTsb) : 0,
+            minBottomSideBearing: Number.isFinite(minBsb) ? Math.round(minBsb) : 0,
+            yMaxExtent: Number.isFinite(yMaxExtent) ? Math.round(yMaxExtent) : 0,
+            caretSlopeRise: v.caretSlopeRise !== undefined ? v.caretSlopeRise : 0,
+            caretSlopeRun: v.caretSlopeRun !== undefined ? v.caretSlopeRun : 1,
+            caretOffset: v.caretOffset || 0,
+            metricDataFormat: 0,
+            numOfLongVerMetrics: built.numOfLongVerMetrics
+        }));
+    }
 
     const optionalTableArgs = {
         avar: [font.tables.fvar],
