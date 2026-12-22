@@ -367,8 +367,9 @@ class ClassGroup {
     }
 }
 
-// HarfBuzz 14.3 reads the input class of these glyphs as an empty entry of its class cache
-// and passes over a class-based subtable they start (formats 1 and 3 are unaffected).
+// HarfBuzz from 12.3.1 until 15.0 takes an empty entry of its coverage cache for these glyphs
+// as "not covered" and passes over a class-based subtable they start (formats 1 and 3 are
+// unaffected): https://github.com/harfbuzz/harfbuzz/issues/6418
 const FIRST_UNCACHEABLE_GLYPH = 0x7F00;
 const LAST_UNCACHEABLE_GLYPH = 0x7FFF;
 
