@@ -1048,6 +1048,13 @@ function pairPosEffectiveValue(value, valueFormat) {
 }
 
 function pairPosAdjustmentSignature(record, valueFormat1, valueFormat2) {
+    // Without device tables an adjustment is its numbers.
+    if (!((valueFormat1 | valueFormat2) & 0x00f0)) {
+        const numbers = (/** @type {GposValueRecord | null | undefined} */ value, /** @type {number} */ valueFormat) =>
+            `${valueFormat & 0x0001 && (Number(value?.xPlacement) || 0)},${valueFormat & 0x0002 && (Number(value?.yPlacement) || 0)},${
+                valueFormat & 0x0004 && (Number(value?.xAdvance) || 0)},${valueFormat & 0x0008 && (Number(value?.yAdvance) || 0)}`;
+        return `${numbers(record?.value1, valueFormat1)};${numbers(record?.value2, valueFormat2)}`;
+    }
     return pairPosStableSignature([
         pairPosEffectiveValue(record?.value1, valueFormat1),
         pairPosEffectiveValue(record?.value2, valueFormat2)
@@ -1203,6 +1210,20 @@ function packPairPosFormat1Lookup(lookup, options = {}) {
         throw error;
     }
     if (packedSize > maxSubtableSize) return lookup;
+    // The original holds at least the records of each distinct PairSet of each subtable. Mostly
+    // that alone is larger, and the tables need not be built to be measured.
+    let leastOriginalSize = 0;
+    for (const subtable of lookup.subtables) {
+        const recordSize = pairPosValueFormats(subtable).reduce((sum, format) => sum + valueRecordSize(format), 2);
+        const counted = new Set();
+        for (const glyph of pairPosCoverageGlyphs(subtable.coverage) || []) {
+            const rowClass = classDef1Assignments.get(glyph);
+            if (counted.has(rowClass)) continue;
+            counted.add(rowClass);
+            leastOriginalSize += 2 + rows.get(glyph).size * recordSize;
+        }
+    }
+    if (packedSize < leastOriginalSize) return { ...lookup, subtables: [packedSubtable] };
     const originalSize = lookup.subtables.reduce((sum, subtable) =>
         sum + subtableMakers[2](subtable).sizeOf(), 0);
     if (packedSize >= originalSize) return lookup;
