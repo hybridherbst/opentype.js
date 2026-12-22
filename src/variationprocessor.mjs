@@ -215,9 +215,9 @@ export class VariationProcessor {
                 componentTransform.dx += round(header.deltas[deltaIndex] * factor);
                 componentTransform.dy += round(header.deltasY[deltaIndex] * factor);
             }
-            const transformedComponentPoints = transformPoints(this.getTransform(componentGlyph, coords, options).points, componentTransform);
+            const transformedComponentPoints = transformPoints(this.getComponentPoints(componentGlyph, coords, options), componentTransform);
             transformedPoints.splice(pointsIndex, transformedComponentPoints.length, ...transformedComponentPoints);
-            pointsIndex += componentGlyph.points.length;
+            pointsIndex += transformedComponentPoints.length;
         }
     }
 
@@ -249,10 +249,22 @@ export class VariationProcessor {
         let pointsIndex = 0;
         for (let c = 0; c < /** @type {{ components: Array<{glyphIndex: number}> }} */ (/** @type {unknown} */ (glyph)).components.length; c++) {
             const componentGlyph = this.font.glyphs.get(componentTransforms[c].glyphIndex);
-            const transformedComponentPoints = transformPoints(this.getTransform(componentGlyph, coords, options).points, componentTransforms[c]);
+            const transformedComponentPoints = transformPoints(this.getComponentPoints(componentGlyph, coords, options), componentTransforms[c]);
             transformedPoints.splice(pointsIndex, transformedComponentPoints.length, ...transformedComponentPoints);
-            pointsIndex += componentGlyph.points.length;
+            pointsIndex += transformedComponentPoints.length;
         }
+    }
+
+    /**
+     * The varied points of a component. A component may be an empty glyph, which has none.
+     * @param {Glyph} component
+     * @param {Record<string, number>} coords
+     * @param {{round?: boolean}} [options]
+     */
+    getComponentPoints(component, coords, options) {
+        // Outlines load on first use; only then are missing points known to be an empty glyph.
+        component.path;
+        return this.getTransform(component, coords, options).points || [];
     }
 
     /**
@@ -270,9 +282,9 @@ export class VariationProcessor {
             const componentGlyph = this.font.glyphs.get(component.glyphIndex);
             const componentTransform = copyComponent(component);
             // No gvar deltas to apply - just use the base component transform (dx, dy)
-            const transformedComponentPoints = transformPoints(this.getTransform(componentGlyph, coords, options).points, componentTransform);
+            const transformedComponentPoints = transformPoints(this.getComponentPoints(componentGlyph, coords, options), componentTransform);
             transformedPoints.splice(pointsIndex, transformedComponentPoints.length, ...transformedComponentPoints);
-            pointsIndex += componentGlyph.points.length;
+            pointsIndex += transformedComponentPoints.length;
         }
     }
 
