@@ -163,7 +163,7 @@ Substitution.prototype.getSingle = function(feature, script, language) {
                 const delta = subtable.deltaGlyphId;
                 for (j = 0; j < glyphs.length; j++) {
                     const glyph = glyphs[j];
-                    substitutions.push({ sub: glyph, by: glyph + delta });
+                    substitutions.push({ sub: glyph, by: (glyph + delta) & 0xffff });
                 }
             } else {
                 const substitute = subtable.substitute;
@@ -312,14 +312,68 @@ Substitution.prototype.getChaining = function(feature, script, language) {
  * glyph lists: backtrack (closest glyph first, as stored), input and lookahead. Class
  * based rules (format 2) list the glyphs of each class; class 0 is every glyph in no
  * class (for the first input position, of the coverage).
+ *
+ * `substitutions` spells out what each lookup record applies. Fonts whose rules share large
+ * lookups should pass `resolveSubstitutions: false` and read each called lookup once with
+ * `getLookupSubstitutions`.
+ * @param {GsubLookupTable|number} lookup - a lookup table or its index in the GSUB LookupList
+ * @param {{resolveSubstitutions?: boolean}} [options]
+ * @this {object}
+ * @return {Array<{backtrack: number[][], input: number[][], lookahead: number[][], lookupRecords: Array<{sequenceIndex: number, lookupListIndex: number}>, substitutions?: Array<object>}>}
+ */
+Substitution.prototype.getContextRulesForLookup = function(lookup, options = {}) {
+    const allLookups = this.font.tables.gsub ? this.font.tables.gsub.lookups : [];
+    const rules = Layout.prototype.listContextRules.call(this, lookup, { context: 5, chaining: 6, extension: 7, formatKey: 'substFormat' });
+    if (options.resolveSubstitutions === false) return rules;
+    return rules
+        .map((rule) => Object.assign(rule, { substitutions: this._resolveLookupRecords(rule.lookupRecords, allLookups) }));
+};
+
+/**
+ * What a single (type 1), multiple (type 2) or ligature (type 4) lookup substitutes, in
+ * subtable order, extension lookups unwrapped: `{ sub: id, by: id }`, `{ sub: id, by: [ids] }`
+ * or `{ sub: [ids], by: id }`. The first entry for a glyph (or sequence) is the one that
+ * applies. Other lookup types list nothing.
  * @param {GsubLookupTable|number} lookup - a lookup table or its index in the GSUB LookupList
  * @this {object}
- * @return {Array<{backtrack: number[][], input: number[][], lookahead: number[][], lookupRecords: Array<{sequenceIndex: number, lookupListIndex: number}>, substitutions: Array<object>}>}
+ * @return {{lookupType: number, substitutions: Array<object>}}
  */
-Substitution.prototype.getContextRulesForLookup = function(lookup) {
+Substitution.prototype.getLookupSubstitutions = function(lookup) {
     const allLookups = this.font.tables.gsub ? this.font.tables.gsub.lookups : [];
-    return Layout.prototype.listContextRules.call(this, lookup, { context: 5, chaining: 6, extension: 7, formatKey: 'substFormat' })
-        .map((rule) => Object.assign(rule, { substitutions: this._resolveLookupRecords(rule.lookupRecords, allLookups) }));
+    const lookupTable = typeof lookup === 'number' ? allLookups[lookup] : lookup;
+    if (!lookupTable) return { lookupType: 0, substitutions: [] };
+    let lookupType = lookupTable.lookupType;
+    let subtables = lookupTable.subtables || [];
+    if (lookupType === 7) {
+        const first = subtables[0];
+        lookupType = first ? (first.extensionLookupType ?? first.lookupType) : 0;
+        subtables = subtables.map((subtable) => subtable.extension).filter(Boolean);
+    }
+    const substitutions = [];
+    for (const subtable of subtables) {
+        if (lookupType === 1) {
+            const glyphs = this.expandCoverage(subtable.coverage);
+            if (subtable.substFormat === 1) {
+                // Glyph ids wrap: the delta is applied modulo 65536.
+                for (const glyph of glyphs) substitutions.push({ sub: glyph, by: (glyph + subtable.deltaGlyphId) & 0xffff });
+            } else if (subtable.substFormat === 2) {
+                for (let k = 0; k < glyphs.length; k++) substitutions.push({ sub: glyphs[k], by: subtable.substitute[k] });
+            }
+        } else if (lookupType === 2) {
+            const glyphs = this.expandCoverage(subtable.coverage);
+            for (let k = 0; k < glyphs.length; k++) {
+                substitutions.push({ sub: glyphs[k], by: (subtable.sequences[k] || []).slice() });
+            }
+        } else if (lookupType === 4) {
+            const glyphs = this.expandCoverage(subtable.coverage);
+            for (let k = 0; k < glyphs.length; k++) {
+                for (const lig of (subtable.ligatureSets[k] || [])) {
+                    substitutions.push({ sub: [glyphs[k]].concat(lig.components), by: lig.ligGlyph });
+                }
+            }
+        }
+    }
+    return { lookupType, substitutions };
 };
 
 /**
@@ -328,65 +382,9 @@ Substitution.prototype.getContextRulesForLookup = function(lookup) {
  * @private
  */
 Substitution.prototype._resolveLookupRecords = function(lookupRecords, allLookups) {
-    const substitutions = [];
-    for (const record of (lookupRecords || [])) {
-        let lookup = allLookups[record.lookupListIndex];
-        if (!lookup) continue;
-        
-        // Unwrap extension lookups (type 7) to get the actual lookup
-        let actualLookupType = lookup.lookupType;
-        let actualSubtables = lookup.subtables;
-        if (lookup.lookupType === 7 && lookup.subtables && lookup.subtables.length > 0) {
-            const extSubtable = lookup.subtables[0];
-            if (extSubtable.extension) {
-                actualLookupType = extSubtable.lookupType;
-                actualSubtables = [extSubtable.extension];
-            }
-        }
-        
-        const subInfo = {
-            sequenceIndex: record.sequenceIndex,
-            lookupType: actualLookupType,
-            substitutions: []
-        };
-        
-        // Extract substitution mappings from the referenced lookup
-        for (const subtable of (actualSubtables || [])) {
-            if (actualLookupType === 1) {
-                // Single substitution
-                const glyphs = this.expandCoverage(subtable.coverage);
-                if (subtable.substFormat === 1) {
-                    for (const glyph of glyphs) {
-                        subInfo.substitutions.push({ sub: glyph, by: glyph + subtable.deltaGlyphId });
-                    }
-                } else if (subtable.substFormat === 2) {
-                    for (let k = 0; k < glyphs.length; k++) {
-                        subInfo.substitutions.push({ sub: glyphs[k], by: subtable.substitute[k] });
-                    }
-                }
-            } else if (actualLookupType === 2) {
-                // Multiple substitution: one glyph by a sequence
-                const glyphs = this.expandCoverage(subtable.coverage);
-                for (let k = 0; k < glyphs.length; k++) {
-                    subInfo.substitutions.push({ sub: glyphs[k], by: (subtable.sequences[k] || []).slice() });
-                }
-            } else if (actualLookupType === 4) {
-                // Ligature substitution
-                const glyphs = this.expandCoverage(subtable.coverage);
-                for (let k = 0; k < glyphs.length; k++) {
-                    const ligSet = subtable.ligatureSets[k];
-                    for (const lig of (ligSet || [])) {
-                        subInfo.substitutions.push({
-                            sub: [glyphs[k]].concat(lig.components),
-                            by: lig.ligGlyph
-                        });
-                    }
-                }
-            }
-        }
-        substitutions.push(subInfo);
-    }
-    return substitutions;
+    return (lookupRecords || [])
+        .filter((record) => allLookups[record.lookupListIndex])
+        .map((record) => Object.assign({ sequenceIndex: record.sequenceIndex }, this.getLookupSubstitutions(record.lookupListIndex)));
 };
 
 /**

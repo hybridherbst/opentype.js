@@ -68,3 +68,23 @@ describe('extension lookup layout', function() {
         }
     });
 });
+
+describe('getLookupSubstitutions', function() {
+    it('lists every extension subtable, and wraps glyph id deltas', function() {
+        const { font } = fontWithExtensionLookups(1);
+        font.tables.gsub.lookups.push({ lookupType: 1, lookupFlag: 0, subtables: [{ substFormat: 1, coverage: { format: 1, glyphs: [30] }, deltaGlyphId: 65536 - 10 }] });
+        assert.deepEqual(font.substitution.getLookupSubstitutions(0), { lookupType: 1, substitutions: [{ sub: 1, by: 22 }, { sub: 2, by: 23 }] });
+        assert.deepEqual(font.substitution.getLookupSubstitutions(1).substitutions, [{ sub: 30, by: 20 }]);
+        assert.deepEqual(font.substitution.getLookupSubstitutions(9), { lookupType: 0, substitutions: [] });
+    });
+
+    it('is what contextual rules resolve their records to, unless told not to', function() {
+        const { font } = fontWithExtensionLookups(1);
+        font.tables.gsub.lookups.push({ lookupType: 6, lookupFlag: 0, subtables: [{ substFormat: 3, backtrackCoverage: [], inputCoverage: [{ format: 1, glyphs: [1, 2] }], lookaheadCoverage: [], lookupRecords: [{ sequenceIndex: 0, lookupListIndex: 0 }] }] });
+        const [resolved] = font.substitution.getContextRulesForLookup(1);
+        assert.deepEqual(resolved.substitutions, [{ sequenceIndex: 0, ...font.substitution.getLookupSubstitutions(0) }]);
+        const [listed] = font.substitution.getContextRulesForLookup(1, { resolveSubstitutions: false });
+        assert.equal(listed.substitutions, undefined);
+        assert.deepEqual(listed.lookupRecords, [{ sequenceIndex: 0, lookupListIndex: 0 }]);
+    });
+});
