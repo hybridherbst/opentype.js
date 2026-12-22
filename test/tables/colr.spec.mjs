@@ -23,6 +23,11 @@ describe('tables/colr.mjs', function () {
         assert.deepStrictEqual(obj, colr.parse(unhex(data), 0));
     });
 
+    it('refuses more version 0 layers than it can index', function () {
+        const layerRecords = Array.from({ length: 0x10000 }, () => ({ glyphID: 1, paletteIndex: 0 }));
+        assert.throws(() => colr.make({ version: 0, baseGlyphRecords: [], layerRecords }), RangeError);
+    });
+
     it('can make colr table', function () {
         const hexString = hex(colr.make(obj).encode());
         colr.parse(unhex(hexString), 0);

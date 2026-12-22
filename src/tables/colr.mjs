@@ -1212,6 +1212,9 @@ function makeColrTable(colr) {
 
     if (version === 0) {
         // ── COLRv0 only ──
+        if (layerRecords.length > 0xFFFF) {
+            throw new RangeError(`COLR version 0 holds 65535 layers, not ${layerRecords.length}: use version 1`);
+        }
         const baseGlyphRecordsOffset = 14;
         const layerRecordsOffset = baseGlyphRecordsOffset + (baseGlyphRecords.length * 6);
         return new table.Table('COLR', [
