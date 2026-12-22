@@ -608,6 +608,54 @@ subtableMakers[7] = function makeLookup7(subtable) {
     ]);
 };
 
+/** Bytes a partitioned substitution subtable may take: its offsets are 16-bit. */
+const MAX_SUBTABLE_SIZE = 65000;
+
+/**
+ * Single, multiple and alternate substitution subtables whose 16-bit offsets would not
+ * reach their parts, as several subtables of consecutive glyphs. Subtables of a lookup
+ * apply in order and the parts cover different glyphs, so they substitute the same.
+ * @param {{lookupType: number, lookupFlag: number, subtables: Array<Record<string, unknown>>, markFilteringSet?: number}} lookup
+ */
+function partitionOversizedSubtables(lookup) {
+    if (lookup.lookupType < 1 || lookup.lookupType > 3) return lookup;
+    let split = false;
+    const subtables = (lookup.subtables || []).flatMap((subtable) => {
+        const coverage = /** @type {{format: number, glyphs: number[], ranges: Array<{start: number, end: number}>} | undefined} */ (subtable.coverage);
+        const field = lookup.lookupType === 1 ? 'substitute' : lookup.lookupType === 2 ? 'sequences' : 'alternateSets';
+        const values = subtable[field];
+        if (!Array.isArray(values) || !coverage) return [subtable];
+        // Coverage index, array entry and, for lists of glyphs, the list with its count.
+        const sizeOf = (/** @type {number|number[]} */ value) => 4 + (Array.isArray(value) ? 2 + 2 * value.length : 0);
+        let total = 0;
+        for (const value of values) total += sizeOf(value);
+        if (total <= MAX_SUBTABLE_SIZE) return [subtable];
+        split = true;
+        const glyphs = coverage.format === 1
+            ? coverage.glyphs
+            : coverage.ranges.flatMap((range) => Array.from({ length: range.end - range.start + 1 }, (_, i) => range.start + i));
+        const parts = [];
+        let start = 0;
+        let size = 0;
+        const push = (/** @type {number} */ end) => parts.push(Object.assign({}, subtable, {
+            coverage: { format: 1, glyphs: glyphs.slice(start, end) },
+            [field]: values.slice(start, end)
+        }));
+        for (let i = 0; i < values.length; i++) {
+            const bytes = sizeOf(values[i]);
+            if (i > start && size + bytes > MAX_SUBTABLE_SIZE) {
+                push(i);
+                start = i;
+                size = 0;
+            }
+            size += bytes;
+        }
+        push(values.length);
+        return parts;
+    });
+    return split ? Object.assign({}, lookup, { subtables }) : lookup;
+}
+
 /**
  * @param {GsubTable} gsub
  * @returns {object}
@@ -632,7 +680,7 @@ function makeGsubTable(gsub) {
         }
         return new table.Table('GSUB', tableFields);
     };
-    return table.makeLayoutTableWithinReach(build, gsub.lookups, 7);
+    return table.makeLayoutTableWithinReach(build, gsub.lookups.map(partitionOversizedSubtables), 7);
 }
 
 export default { parse: parseGsubTable, make: makeGsubTable };

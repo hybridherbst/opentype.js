@@ -764,6 +764,22 @@ describe('tables/gsub.mjs', function() {
     });
 
     //// FeatureParams ////////////////////////////////////////////////////////
+    it('splits substitutions whose offsets would not reach into subtables of consecutive glyphs', function() {
+        const glyphs = Array.from({ length: 9000 }, (_, index) => index + 1);
+        const sequences = glyphs.map((glyph) => [glyph, glyph + 1, glyph + 2]);
+        const parsed = gsub.parse(new DataView(new Uint8Array(gsub.make({
+            version: 1, scripts: [], features: [],
+            lookups: [{ lookupType: 2, lookupFlag: 0, subtables: [{ substFormat: 1, coverage: { format: 1, glyphs }, sequences }] }]
+        }).encode()).buffer));
+        const { subtables } = parsed.lookups[0];
+        assert.ok(subtables.length > 1);
+        assert.deepEqual(subtables.flatMap((subtable) => (subtable.extension || subtable).sequences), sequences);
+        assert.deepEqual(subtables.flatMap((subtable) => {
+            const { coverage } = subtable.extension || subtable;
+            return coverage.format === 1 ? coverage.glyphs : coverage.ranges.flatMap(({ start, end }) => Array.from({ length: end - start + 1 }, (_, k) => start + k));
+        }), glyphs);
+    });
+
     it('writes and parses FeatureParams of stylistic sets, character variants and size', function() {
         const params = {
             ss01: {kind: 'stylisticSet', version: 0, uiNameID: 256},
