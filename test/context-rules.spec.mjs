@@ -169,6 +169,15 @@ describe('encodeChainContextRules', function() {
         }
     });
 
+    it('starts no class-based subtable with glyphs HarfBuzz 14.3 cannot look a class up for', function() {
+        // The same rules on glyphs around the band, whose classes are read everywhere.
+        const formats = (first) => encodeChainContextRules([[50, 51, 52], [60, 61, 62], [70, 71, 72], [80, 81, 82]].flatMap((ahead) => [[90, 91, 92], [100, 101, 102]].map((next) => (
+            { backtrack: [], input: [Array.from({ length: 40 }, (_, k) => first + 2 * k)], lookahead: [ahead, next], lookupRecords: [] }))), { formatKey: 'substFormat' }).map((subtable) => subtable.substFormat);
+        assert.deepStrictEqual(formats(0x7F00 - 80), [2]);
+        assert.deepStrictEqual(formats(0x8000), [2]);
+        for (const first of [0x7F00 - 78, 0x7F00, 0x7FFF]) assert.ok(formats(first).every((format) => format === 3), String(first));
+    });
+
     it('roundtrips through the GSUB and GPOS writers with the same rule applying', function() {
         const rnd = random(99);
         const rules = randomRules(rnd, 40);

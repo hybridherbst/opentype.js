@@ -29,14 +29,28 @@
 const DEFAULT_MAX_SUBTABLE_SIZE = 65000;
 
 /**
- * @param {number[]} glyphs - sorted, unique
- * @returns {number}
+ * A function of a glyph list computed once per list (rules share the lists of their
+ * positions, and a list may hold most of the font).
+ * @template T
+ * @param {(glyphs: number[]) => T} compute
+ * @returns {(glyphs: number[]) => T}
  */
-function rangeCount(glyphs) {
+function perGlyphList(compute) {
+    /** @type {WeakMap<number[], T>} */
+    const known = new WeakMap();
+    return (glyphs) => {
+        let value = known.get(glyphs);
+        if (value === undefined) known.set(glyphs, value = compute(glyphs));
+        return value;
+    };
+}
+
+/** Runs of consecutive glyphs in a sorted, unique list. */
+const rangeCount = perGlyphList((glyphs) => {
     let ranges = 0;
     for (let i = 0; i < glyphs.length; i++) if (i === 0 || glyphs[i] !== glyphs[i - 1] + 1) ranges++;
     return ranges;
-}
+});
 
 /**
  * The smaller coverage table for sorted glyphs.
@@ -56,37 +70,31 @@ function makeCoverage(glyphs) {
     return { format: 2, ranges };
 }
 
-/**
- * @param {number[]} glyphs - sorted, unique
- */
-function coverageSize(glyphs) {
-    return Math.min(4 + 2 * glyphs.length, 4 + 6 * rangeCount(glyphs));
-}
+/** Bytes of the smaller coverage table for sorted, unique glyphs. */
+const coverageSize = perGlyphList((glyphs) => Math.min(4 + 2 * glyphs.length, 4 + 6 * rangeCount(glyphs)));
 
 /**
- * The smaller class definition table for a glyph → class map (class 0 entries left out).
- * @param {Map<number, number>} classes
+ * The smaller class definition table for the classes of the glyphs (class 0 left out).
+ * @param {Uint16Array} classes - class by glyph index
  * @returns {{table: object, size: number}}
  */
 function makeClassDef(classes) {
-    const glyphs = [...classes.keys()].filter((glyph) => classes.get(glyph)).sort((a, b) => a - b);
-    if (glyphs.length === 0) return { table: { format: 2, ranges: [] }, size: 4 };
     /** @type {Array<{start: number, end: number, classId: number}>} */
     const ranges = [];
-    for (const glyph of glyphs) {
-        const value = /** @type {number} */ (classes.get(glyph));
+    for (let glyph = 0; glyph < classes.length; glyph++) {
+        const value = classes[glyph];
+        if (!value) continue;
         const last = ranges[ranges.length - 1];
         if (last && last.end + 1 === glyph && last.classId === value) last.end = glyph;
         else ranges.push({ start: glyph, end: glyph, classId: value });
     }
-    const first = glyphs[0];
-    const span = glyphs[glyphs.length - 1] - first + 1;
+    if (ranges.length === 0) return { table: { format: 2, ranges: [] }, size: 4 };
+    const first = ranges[0].start;
+    const span = ranges[ranges.length - 1].end - first + 1;
     const size1 = 6 + 2 * span;
     const size2 = 4 + 6 * ranges.length;
     if (size1 < size2) {
-        const values = new Array(span).fill(0);
-        for (const glyph of glyphs) values[glyph - first] = /** @type {number} */ (classes.get(glyph));
-        return { table: { format: 1, startGlyph: first, classes: values }, size: size1 };
+        return { table: { format: 1, startGlyph: first, classes: Array.from(classes.subarray(first, first + span)) }, size: size1 };
     }
     return { table: { format: 2, ranges }, size: size2 };
 }
@@ -103,13 +111,37 @@ function sortedSet(glyphs) {
  * One class definition being built: its classes by glyph set and by glyph.
  */
 class ClassPartition {
-    constructor() {
+    /** @param {number} glyphLimit - above every glyph index in use */
+    constructor(glyphLimit) {
         /** @type {Map<string, number>} */
         this.byKey = new Map();
-        /** @type {Map<number, number>} */
-        this.byGlyph = new Map();
+        /** Class by glyph index, 0 for a glyph in no class. */
+        this.byGlyph = new Uint16Array(glyphLimit);
+        /** Glyphs in a class. */
+        this.glyphCount = 0;
         /** @type {number[][]} */
         this.members = [[]];
+        /** @type {number|null} Bytes of the class definition, until the classes change. */
+        this.size = null;
+    }
+
+    /**
+     * Bytes of the class definition table: its ranges are those of its classes (two classes
+     * never share one), its span runs from the lowest to the highest glyph.
+     */
+    classDefSize() {
+        if (this.size !== null) return this.size;
+        let ranges = 0;
+        let first = Infinity;
+        let last = -1;
+        for (const glyphs of this.members) {
+            if (glyphs.length === 0) continue;
+            ranges += rangeCount(glyphs);
+            first = Math.min(first, glyphs[0]);
+            last = Math.max(last, glyphs[glyphs.length - 1]);
+        }
+        this.size = ranges === 0 ? 4 : Math.min(6 + 2 * (last - first + 1), 4 + 6 * ranges);
+        return this.size;
     }
 
     /**
@@ -121,21 +153,26 @@ class ClassPartition {
     classOf(glyphs, key) {
         const known = this.byKey.get(key);
         if (known !== undefined) return known;
-        if (glyphs.some((glyph) => this.byGlyph.has(glyph))) return -1;
+        if (glyphs.some((glyph) => this.byGlyph[glyph] !== 0)) return -1;
         const value = this.members.length;
         this.members.push(glyphs);
         this.byKey.set(key, value);
-        for (const glyph of glyphs) this.byGlyph.set(glyph, value);
+        for (const glyph of glyphs) this.byGlyph[glyph] = value;
+        this.glyphCount += glyphs.length;
+        this.size = null;
         return value;
     }
 
     /** Remove the classes added after the first `count`. */
     truncate(count) {
+        if (this.members.length <= count) return;
+        this.size = null;
         while (this.members.length > count) {
             const glyphs = /** @type {number[]} */ (this.members.pop());
-            for (const glyph of glyphs) this.byGlyph.delete(glyph);
-            for (const [key, value] of this.byKey) if (value >= count) this.byKey.delete(key);
+            for (const glyph of glyphs) this.byGlyph[glyph] = 0;
+            this.glyphCount -= glyphs.length;
         }
+        for (const [key, value] of this.byKey) if (value >= count) this.byKey.delete(key);
     }
 }
 
@@ -206,11 +243,16 @@ function format1Size(rules) {
  * first glyph in order.
  */
 class ClassGroup {
-    constructor() {
-        this.partitions = { backtrack: new ClassPartition(), input: new ClassPartition(), lookahead: new ClassPartition() };
+    /** @param {number} glyphLimit - above every glyph index in use */
+    constructor(glyphLimit) {
+        this.partitions = { backtrack: new ClassPartition(glyphLimit), input: new ClassPartition(glyphLimit), lookahead: new ClassPartition(glyphLimit) };
         /** @type {Array<{rule: {backtrack: number[][], input: number[][], lookahead: number[][], lookupRecords: ChainContextLookupRecord[]}, classes: {backtrack: number[], input: number[], lookahead: number[]}}>} */
         this.rules = [];
         this.firsts = new Set();
+        /** Keys of the first-position sets `firsts` holds. */
+        this.firstKeys = new Set();
+        /** @type {number|null} Bytes of the coverage of `firsts`, until it changes. */
+        this.firstsSize = null;
         this.ruleBytes = 0;
     }
 
@@ -238,29 +280,35 @@ class ClassGroup {
         const ruleBytes = this.ruleBytes + 2 + ruleTableSize(rule);
         if (this.rules.length > 0) {
             // A bound first (a class definition range per glyph), the exact size near the limit.
-            const glyphs = contexts.reduce((sum, context) => sum + this.partitions[context].byGlyph.size, 0);
+            const glyphs = contexts.reduce((sum, context) => sum + this.partitions[context].glyphCount, 0);
             const bound = 12 + 6 * glyphs + 4 + 2 * (this.firsts.size + rule.input[0].length) + 6 * this.partitions.input.members.length + ruleBytes;
-            if (bound > maxSize && this.estimate(this.partitions, ruleBytes, rule.input[0]) > maxSize) { rollback(); return false; }
+            if (bound > maxSize && this.estimate(ruleBytes, this.firstKeys.has(rule.keys.input[0]) ? [] : rule.input[0]) > maxSize) { rollback(); return false; }
         }
         this.rules.push({ rule, classes });
-        for (const glyph of rule.input[0]) this.firsts.add(glyph);
+        if (!this.firstKeys.has(rule.keys.input[0])) {
+            this.firstKeys.add(rule.keys.input[0]);
+            for (const glyph of rule.input[0]) this.firsts.add(glyph);
+            this.firstsSize = null;
+        }
         this.ruleBytes = ruleBytes;
         return true;
     }
 
     /**
-     * @param {{backtrack: ClassPartition, input: ClassPartition, lookahead: ClassPartition}} partitions
      * @param {number} ruleBytes
      * @param {number[]} [extraFirsts]
      */
-    estimate(partitions, ruleBytes, extraFirsts = []) {
-        const firsts = sortedSet([...this.firsts, ...extraFirsts]);
-        const classDefs = ['backtrack', 'input', 'lookahead'].reduce((sum, context) => sum + makeClassDef(partitions[/** @type {'backtrack'|'input'|'lookahead'} */ (context)].byGlyph).size, 0);
-        return 12 + 2 * partitions.input.members.length + coverageSize(firsts) + classDefs + 4 * partitions.input.members.length + ruleBytes;
+    estimate(ruleBytes, extraFirsts = []) {
+        let firstsSize = this.firstsSize;
+        if (extraFirsts.length > 0) firstsSize = coverageSize(sortedSet([...this.firsts, ...extraFirsts]));
+        else if (firstsSize === null) firstsSize = this.firstsSize = coverageSize(sortedSet([...this.firsts]));
+        const { backtrack, input, lookahead } = this.partitions;
+        const classDefs = backtrack.classDefSize() + input.classDefSize() + lookahead.classDefSize();
+        return 12 + 2 * input.members.length + firstsSize + classDefs + 4 * input.members.length + ruleBytes;
     }
 
     size() {
-        return this.estimate(this.partitions, this.ruleBytes);
+        return this.estimate(this.ruleBytes);
     }
 
     /**
@@ -274,7 +322,7 @@ class ClassGroup {
         for (const context of /** @type {const} */ (['backtrack', 'input', 'lookahead'])) {
             const partition = this.partitions[context];
             let zero = -1;
-            if (numGlyphs && partition.byGlyph.size === numGlyphs) {
+            if (numGlyphs && partition.glyphCount === numGlyphs) {
                 // The largest class takes class 0 (it must hold every glyph the others do not).
                 let largest = 0;
                 for (let value = 1; value < partition.members.length; value++) if (partition.members[value].length > largest) { largest = partition.members[value].length; zero = value; }
@@ -282,9 +330,7 @@ class ClassGroup {
             maps[context] = zero < 0 ? (value) => value : (value) => value === zero ? 0 : value < zero ? value : value - 1;
             if (zero >= 0) {
                 const map = maps[context];
-                const byGlyph = new Map();
-                for (const [glyph, value] of partition.byGlyph) if (value !== zero) byGlyph.set(glyph, map(value));
-                partition.byGlyph = byGlyph;
+                partition.byGlyph = partition.byGlyph.map((value) => value ? map(value) : 0);
                 partition.members = partition.members.filter((_, value) => value !== zero);
             }
         }
@@ -321,6 +367,17 @@ class ClassGroup {
     }
 }
 
+// HarfBuzz 14.3 reads the input class of these glyphs as an empty entry of its class cache
+// and passes over a class-based subtable they start (formats 1 and 3 are unaffected).
+const FIRST_UNCACHEABLE_GLYPH = 0x7F00;
+const LAST_UNCACHEABLE_GLYPH = 0x7FFF;
+
+/** @param {Set<number>} firsts */
+function classesReadEverywhere(firsts) {
+    for (const glyph of firsts) if (glyph >= FIRST_UNCACHEABLE_GLYPH && glyph <= LAST_UNCACHEABLE_GLYPH) return false;
+    return true;
+}
+
 /**
  * Encode chaining contextual rules into the smallest valid subtables that apply them in
  * the same order (the first rule matching at a position applies). Consecutive rules whose
@@ -343,41 +400,47 @@ export function encodeChainContextRules(rules, options = {}) {
     const formatKey = options.formatKey || 'substFormat';
     const maxSize = options.maxSubtableSize || DEFAULT_MAX_SUBTABLE_SIZE;
     const numGlyphs = options.numGlyphs;
-    /** @type {Map<string, string>} */
-    const keys = new Map();
-    const keyOf = (/** @type {number[]} */ glyphs) => {
-        const raw = glyphs.join(',');
-        let key = keys.get(raw);
-        if (key === undefined) keys.set(raw, key = raw);
-        return key;
-    };
+    // Equal sets share one sorted list and key, so work per set is done once.
+    /** @type {Map<string, {glyphs: number[], key: string}>} */
+    const sets = new Map();
+    const setOf = perGlyphList((glyphs) => {
+        const sorted = sortedSet(glyphs);
+        const key = sorted.join(',');
+        let set = sets.get(key);
+        if (!set) sets.set(key, set = { glyphs: sorted, key });
+        return set;
+    });
     const normalized = rules
         .filter((rule) => rule && Array.isArray(rule.input) && rule.input.length > 0)
         .map((rule) => {
-            const backtrack = (rule.backtrack || []).map(sortedSet);
-            const input = rule.input.map(sortedSet);
-            const lookahead = (rule.lookahead || []).map(sortedSet);
+            const backtrack = (rule.backtrack || []).map(setOf);
+            const input = rule.input.map(setOf);
+            const lookahead = (rule.lookahead || []).map(setOf);
+            const glyphs = (/** @type {{glyphs: number[]}} */ set) => set.glyphs;
+            const key = (/** @type {{key: string}} */ set) => set.key;
             return {
-                backtrack, input, lookahead,
+                backtrack: backtrack.map(glyphs), input: input.map(glyphs), lookahead: lookahead.map(glyphs),
                 lookupRecords: rule.lookupRecords || [],
-                keys: { backtrack: backtrack.map(keyOf), input: input.map(keyOf), lookahead: lookahead.map(keyOf) }
+                keys: { backtrack: backtrack.map(key), input: input.map(key), lookahead: lookahead.map(key) }
             };
         });
 
     /** @type {Array<ClassGroup | {lone: typeof normalized[number]}>} */
     const groups = [];
-    let group = new ClassGroup();
+    let glyphLimit = numGlyphs || 0;
+    for (const { glyphs } of sets.values()) if (glyphs.length > 0) glyphLimit = Math.max(glyphLimit, glyphs[glyphs.length - 1] + 1);
+    let group = new ClassGroup(glyphLimit);
     for (const rule of normalized) {
         // A position no glyph fills never matches: the rule is written as it is, alone.
         if ([...rule.backtrack, ...rule.input, ...rule.lookahead].some((glyphs) => glyphs.length === 0)) {
             if (group.rules.length > 0) groups.push(group);
-            group = new ClassGroup();
+            group = new ClassGroup(glyphLimit);
             groups.push({ lone: rule });
             continue;
         }
         if (group.add(rule, maxSize)) continue;
         if (group.rules.length > 0) groups.push(group);
-        group = new ClassGroup();
+        group = new ClassGroup(glyphLimit);
         // A rule whose own sets overlap within a context has coverages of its own.
         if (!group.add(rule, Infinity)) groups.push({ lone: rule });
     }
@@ -394,9 +457,9 @@ export function encodeChainContextRules(rules, options = {}) {
         const single = runRules.every((rule) => [...rule.backtrack, ...rule.input, ...rule.lookahead].every((glyphs) => glyphs.length === 1));
         /** @type {Array<{size: number, make: () => Array<object>}>} */
         const candidates = [
-            { size: run.size(), make: () => [run.encode(formatKey, numGlyphs)] },
             { size: runRules.reduce((sum, rule) => sum + format3Size(rule), 0), make: () => runRules.map((rule) => format3(rule, formatKey)) }
         ];
+        if (classesReadEverywhere(run.firsts)) candidates.unshift({ size: run.size(), make: () => [run.encode(formatKey, numGlyphs)] });
         if (single) candidates.push({ size: format1Size(runRules), make: () => [format1(runRules, formatKey)] });
         candidates.sort((a, b) => a.size - b.size);
         subtables.push(...candidates[0].make());

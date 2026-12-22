@@ -474,6 +474,7 @@ Layout.prototype = {
                 }
             } else if (format === 2) {
                 const firsts = this.expandCoverage(subtable.coverage);
+                const covered = new Set(firsts);
                 const inputClassDef = chaining ? subtable.inputClassDef : subtable.classDef;
                 const inputClass = classGlyphs(inputClassDef, null);
                 const firstClass = classGlyphs(inputClassDef, firsts);
@@ -481,7 +482,7 @@ Layout.prototype = {
                 const lookaheadClass = chaining ? classGlyphs(subtable.lookaheadClassDef, null) : null;
                 const sets = (chaining ? subtable.chainClassSet : subtable.classSets) || [];
                 for (let value = 0; value < sets.length; value++) {
-                    const first = firstClass(value).filter((glyph) => firsts.includes(glyph));
+                    const first = firstClass(value).filter((glyph) => covered.has(glyph));
                     if (first.length === 0) continue;
                     for (const rule of sets[value] || []) {
                         push(
